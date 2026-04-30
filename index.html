@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>Apex SMG - Complete Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #eee; font-family: sans-serif; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%;
+            width: 12px; height: 12px; border: 2px solid #00ff00;
+            border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none;
+        }
+        #ui {
+            position: absolute; bottom: 20px; left: 20px;
+            color: #fff; background: rgba(0,0,0,0.8); padding: 15px; border-radius: 8px;
+            border-left: 5px solid #00d4ff;
+        }
+    </style>
+</head>
+<body>
+    <div id="crosshair"></div>
+    <div id="ui">
+        <b style="color:#00d4ff;">ALL-IN-ONE APEX SMG</b><br>
+        W + SHIFT: スライディング | L-CLICK: 射撃 | SPACE: ジャンプ<br>
+        敵をすべて復活させました。
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "cannon-es": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import * as CANNON from 'cannon-es';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- パラメータ ---
+        const WALK_SPEED = 20;
+        const SLIDE_SPEED = 48;
+        const FIRE_RATE = 50;
+        const DAMAGE = 13;
+        const BOT_HP = 150;
+
+        // 1. 物理世界
+        const world = new CANNON.World();
+        world.gravity.set(0, -35, 0);
+        const slipMat = new CANNON.Material("slip");
+        world.addContactMaterial(new CANNON.ContactMaterial(slipMat, slipMat, { friction: 0, restitution: 0 }));
+
+        // 2. 描画設定
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.rotation.order = 'YXZ';
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+        const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+        sun.position.set(10, 20, 10);
+        scene.add(sun);
+        scene.add(new THREE.GridHelper(500, 100));
+
+        // 3. 地面
+        const ground = new CANNON.Body({ mass: 0, shape: new CANNON.Plane(), material: slipMat });
+        ground.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+        world.addBody(ground);
+
+        // 4. プレイヤー
+        const playerBody = new CANNON.Body({ 
+            mass: 70, shape: new CANNON.Box(new CANNON.Vec3(0.4, 1.5, 0.4)), 
+            fixedRotation: true, material: slipMat 
+        });
+        playerBody.position.set(0, 5, 0);
+        world.addBody(playerBody);
+
+        const controls = new PointerLockControls(camera, document.body);
+        document.addEventListener('click', () => controls.lock());
+
+        // 5. 銃モデル (R-99風)
+        const gunGroup = new THREE.Group();
+        const gunBody = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.18, 0.5), new THREE.MeshPhongMaterial({ color: 0x222222 }));
+        const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.2), new THREE.MeshPhongMaterial({ color: 0x111111 }));
+        barrel.rotation.x = Math.PI/2; barrel.position.z = -0.3;
+        gunGroup.add(gunBody, barrel);
+        gunGroup.position.set(0.4, -0.4, -0.6);
+        camera.add(gunGroup);
+        scene.add(camera);
+
+        // 6. 敵 (Bot) 復活処理
+        const dummies = [];
+        function createDummy(x, z) {
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.6, 0.4), new THREE.MeshPhongMaterial({ color: 0x333333 }));
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.3), new THREE.MeshPhongMaterial({ color: 0xffcc00 }));
+            mesh.add(head); head.position.y = 1.0;
+            const phys = new CANNON.Body({ mass: 0 });
+            phys.addShape(new CANNON.Box(new CANNON.Vec3(0.4, 0.8, 0.2)));
+            phys.position.set(x, 0.8, z);
+            const d = { x, z, hp: BOT_HP, active: true, phys, mesh, flash: 0 };
+            world.addBody(phys); scene.add(mesh);
+            dummies.push(d);
+        }
+        for(let i=0; i<8; i++) createDummy(Math.random()*40-20, -10 - i*6);
+
+        // 7. 射撃判定
+        const raycaster = new THREE.Raycaster();
+        function shoot() {
+            if (!controls.isLocked) return;
+            raycaster.setFromCamera(new THREE.Vector2(0, 0), camera);
+            const hits = raycaster.intersectObjects(dummies.filter(d => d.active).map(d => d.mesh));
+            if (hits.length > 0) {
+                const target = dummies.find(d => d.mesh === hits[0].object);
+                if (target) {
+                    target.hp -= DAMAGE;
+                    target.flash = 3;
+                    if (target.hp <= 0) {
+                        target.active = false; target.mesh.visible = false; target.phys.position.y = -100;
+                        setTimeout(() => {
+                            target.active = true; target.hp = BOT_HP;
+                            target.phys.position.set(target.x, 0.8, target.z);
+                            target.mesh.visible = true;
+                        }, 2000);
+                    }
+                }
+            }
+            gunGroup.position.z += 0.08;
+            camera.rotation.x += 0.025; // リコイル
+        }
+
+        // 8. 入力管理
+        const keys = {};
+        let isSliding = false;
+        let isFiring = false;
+        let lastFire = 0;
+
+        document.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+            if (e.code === 'ShiftLeft' && keys['KeyW'] && !isSliding) {
+                isSliding = true;
+                const dir = new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion);
+                playerBody.velocity.x = dir.x * SLIDE_SPEED;
+                playerBody.velocity.z = dir.z * SLIDE_SPEED;
+            }
+            if (e.code === 'Space' && Math.abs(playerBody.velocity.y) < 0.1) {
+                playerBody.velocity.y = 12; isSliding = false;
+            }
+        });
+        document.addEventListener('keyup', (e) => {
+            keys[e.code] = false;
+            if (e.code === 'ShiftLeft') isSliding = false;
+        });
+        document.addEventListener('mousedown', (e) => { if(e.button === 0) isFiring = true; });
+        document.addEventListener('mouseup', () => isFiring = false);
+
+        // 9. ループ
+        function animate() {
+            requestAnimationFrame(animate);
+            world.step(1/60);
+
+            const now = Date.now();
+            if (isFiring && now - lastFire > FIRE_RATE) {
+                shoot(); lastFire = now;
+            }
+            gunGroup.position.z += (-0.6 - gunGroup.position.z) * 0.2;
+
+            if (controls.isLocked) {
+                const fwd = (keys['KeyS'] ? 1 : 0) - (keys['KeyW'] ? 1 : 0);
+                const side = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+                const moveVec = new THREE.Vector3(side, 0, fwd).applyQuaternion(camera.quaternion).normalize();
+
+                if (isSliding) {
+                    playerBody.velocity.x *= 0.98; playerBody.velocity.z *= 0.98;
+                    if (Math.sqrt(playerBody.velocity.x**2 + playerBody.velocity.z**2) < WALK_SPEED) isSliding = false;
+                } else {
+                    playerBody.velocity.x = moveVec.x * WALK_SPEED;
+                    playerBody.velocity.z = moveVec.z * WALK_SPEED;
+                }
+
+                camera.position.copy(playerBody.position);
+                camera.position.y += isSliding ? 0.6 : 1.5;
+                camera.rotation.z = 0;
+            }
+
+            // 敵の描画同期
+            dummies.forEach(d => {
+                if(!d.active) return;
+                d.mesh.position.copy(d.phys.position);
+                if(d.flash > 0) { d.mesh.material.color.set(0x00d4ff); d.flash--; }
+                else { d.mesh.material.color.set(0x333333); }
+            });
+
+            renderer.render(scene, camera);
+        }
+        animate();
+    </script>
+</body>
+</html>
